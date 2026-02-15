@@ -1,0 +1,219 @@
+{
+  "name": "Gmail Invoice Attachment Downloader",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute",
+              "minute": 5
+            }
+          ]
+        },
+        "filters": {
+          "includeSpamTrash": false,
+          "q": "has:attachment is:unread"
+        },
+        "simple": false,
+        "format": "resolved"
+      },
+      "id": "gmail-trigger-001",
+      "name": "Gmail: Check for New Invoices",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "notes": "Polls Gmail every 5 minutes for unread emails with attachments",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "gmail-credentials",
+          "name": "Gmail Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [],
+          "number": [
+            {
+              "value1": "={{$json.attachments ? $json.attachments.length : 0}}",
+              "operation": "larger",
+              "value2": 0
+            }
+          ],
+          "string": []
+        }
+      },
+      "id": "filter-attachments-002",
+      "name": "Filter: Has Attachments",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [500, 300],
+      "notes": "Only process emails that actually have attachments"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Enhanced attachment processing with robust error handling\nconst processedItems = [];\nconst email = $input.item.json;\n\n// Supported invoice file types\nconst ALLOWED_EXTENSIONS = ['pdf', 'xlsx', 'xls', 'docx', 'doc', 'csv'];\n\ntry {\n  // Parse email date\n  const emailDate = email.internalDate ? new Date(parseInt(email.internalDate)) : new Date();\n  const dateFolder = emailDate.toISOString().split('T')[0]; // YYYY-MM-DD format\n  \n  // Process each attachment\n  const attachments = email.attachments || [];\n  \n  for (let i = 0; i < attachments.length; i++) {\n    const attachment = attachments[i];\n    \n    // Extract filename and extension\n    const filename = attachment.filename || `attachment-${i}.bin`;\n    const extension = filename.split('.').pop().toLowerCase();\n    \n    // Only process allowed file types\n    if (ALLOWED_EXTENSIONS.includes(extension)) {\n      \n      // Sanitize filename (remove problematic characters)\n      const safeFilename = filename.replace(/[<>:\"/\\\\|?*]/g, '_');\n      \n      processedItems.push({\n        json: {\n          // Email metadata\n          emailId: email.id,\n          threadId: email.threadId,\n          subject: email.subject || 'No Subject',\n          from: email.from || 'Unknown Sender',\n          to: email.to || '',\n          receivedDate: emailDate.toISOString(),\n          dateFolder: dateFolder,\n          \n          // Attachment metadata\n          originalFilename: filename,\n          safeFilename: safeFilename,\n          fileExtension: extension,\n          mimeType: attachment.mimeType || 'application/octet-stream',\n          fileSizeBytes: attachment.size || 0,\n          fileSizeKB: Math.round((attachment.size || 0) / 1024),\n          fileSizeMB: ((attachment.size || 0) / (1024 * 1024)).toFixed(2),\n          \n          // Processing metadata\n          processedAt: new Date().toISOString(),\n          attachmentIndex: i + 1,\n          totalAttachments: attachments.length\n        },\n        binary: {\n          data: {\n            data: attachment.data,\n            mimeType: attachment.mimeType || 'application/octet-stream',\n            fileName: safeFilename,\n            fileExtension: extension\n          }\n        }\n      });\n    }\n  }\n  \n  // Return processed items\n  return processedItems;\n  \n} catch (error) {\n  console.error('Error processing attachments:', error.message);\n  // Return empty array on error to prevent workflow failure\n  return [];\n}"
+      },
+      "id": "process-attachments-003",
+      "name": "Code: Process Attachments",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [750, 300],
+      "notes": "Extracts attachments, filters by type, adds metadata, sanitizes filenames"
+    },
+    {
+      "parameters": {
+        "fileName": "={{$json.dateFolder}}/{{$json.safeFilename}}",
+        "options": {
+          "append": false,
+          "createFolders": true
+        }
+      },
+      "id": "write-file-004",
+      "name": "Save to Disk",
+      "type": "n8n-nodes-base.writeBinaryFile",
+      "typeVersion": 1,
+      "position": [1000, 300],
+      "notes": "Saves files in date-organized folders (YYYY-MM-DD/filename.pdf)"
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "modify",
+        "messageId": "={{$json.emailId}}",
+        "options": {
+          "removeLabelIds": ["UNREAD"]
+        }
+      },
+      "id": "mark-read-005",
+      "name": "Gmail: Mark as Read",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [1250, 300],
+      "notes": "Marks processed email as read to prevent reprocessing",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "gmail-credentials",
+          "name": "Gmail Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "options": {}
+      },
+      "id": "aggregate-006",
+      "name": "Aggregate Results",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [1500, 300],
+      "notes": "Combines all processed items for summary reporting"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generate comprehensive download summary\nconst items = $input.all();\nconst totalFiles = items.length;\n\n// Initialize summary object\nconst summary = {\n  execution: {\n    timestamp: new Date().toISOString(),\n    executionId: $execution.id,\n    workflowName: $workflow.name\n  },\n  statistics: {\n    totalFilesDownloaded: totalFiles,\n    totalSizeBytes: 0,\n    totalSizeMB: 0,\n    filesByType: {},\n    filesByDate: {},\n    largestFile: null,\n    smallestFile: null\n  },\n  files: []\n};\n\n// Process statistics\nif (totalFiles > 0) {\n  let maxSize = 0;\n  let minSize = Infinity;\n  let maxFile = null;\n  let minFile = null;\n  \n  for (const item of items) {\n    const data = item.json;\n    const size = data.fileSizeBytes || 0;\n    \n    // Track total size\n    summary.statistics.totalSizeBytes += size;\n    \n    // Track by file type\n    const ext = data.fileExtension;\n    if (!summary.statistics.filesByType[ext]) {\n      summary.statistics.filesByType[ext] = { count: 0, totalSizeMB: 0 };\n    }\n    summary.statistics.filesByType[ext].count++;\n    summary.statistics.filesByType[ext].totalSizeMB += parseFloat(data.fileSizeMB);\n    \n    // Track by date\n    const date = data.dateFolder;\n    summary.statistics.filesByDate[date] = (summary.statistics.filesByDate[date] || 0) + 1;\n    \n    // Track largest/smallest\n    if (size > maxSize) {\n      maxSize = size;\n      maxFile = data.safeFilename;\n    }\n    if (size < minSize && size > 0) {\n      minSize = size;\n      minFile = data.safeFilename;\n    }\n    \n    // Add to files list\n    summary.files.push({\n      filename: data.safeFilename,\n      originalFilename: data.originalFilename,\n      type: data.fileExtension.toUpperCase(),\n      size: data.fileSizeMB + ' MB',\n      from: data.from,\n      subject: data.subject,\n      date: data.dateFolder,\n      savedTo: `${data.dateFolder}/${data.safeFilename}`\n    });\n  }\n  \n  // Finalize statistics\n  summary.statistics.totalSizeMB = (summary.statistics.totalSizeBytes / (1024 * 1024)).toFixed(2);\n  summary.statistics.largestFile = maxFile;\n  summary.statistics.smallestFile = minFile;\n  \n  // Round file type sizes\n  for (const type in summary.statistics.filesByType) {\n    summary.statistics.filesByType[type].totalSizeMB = \n      summary.statistics.filesByType[type].totalSizeMB.toFixed(2);\n  }\n}\n\n// Console output for monitoring\nconsole.log('\\n' + '═'.repeat(70));\nconsole.log('📧 GMAIL INVOICE AUTOMATION - EXECUTION SUMMARY');\nconsole.log('═'.repeat(70));\nconsole.log(`⏰ Timestamp: ${summary.execution.timestamp}`);\nconsole.log(`📁 Files Downloaded: ${totalFiles}`);\nif (totalFiles > 0) {\n  console.log(`💾 Total Size: ${summary.statistics.totalSizeMB} MB`);\n  console.log(`\\n📊 Breakdown by Type:`);\n  for (const [type, stats] of Object.entries(summary.statistics.filesByType)) {\n    console.log(`   ${type.toUpperCase()}: ${stats.count} files (${stats.totalSizeMB} MB)`);\n  }\n  console.log(`\\n📅 Breakdown by Date:`);\n  for (const [date, count] of Object.entries(summary.statistics.filesByDate)) {\n    console.log(`   ${date}: ${count} files`);\n  }\n}\nconsole.log('═'.repeat(70) + '\\n');\n\nreturn [{ json: summary }];"
+      },
+      "id": "summary-007",
+      "name": "Generate Summary Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1750, 300],
+      "notes": "Creates detailed statistics and logs execution summary"
+    }
+  ],
+  "connections": {
+    "Gmail: Check for New Invoices": {
+      "main": [
+        [
+          {
+            "node": "Filter: Has Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter: Has Attachments": {
+      "main": [
+        [
+          {
+            "node": "Code: Process Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Process Attachments": {
+      "main": [
+        [
+          {
+            "node": "Save to Disk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Disk": {
+      "main": [
+        [
+          {
+            "node": "Gmail: Mark as Read",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail: Mark as Read": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Results": {
+      "main": [
+        [
+          {
+            "node": "Generate Summary Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": {},
+  "tags": [
+    {
+      "name": "automation",
+      "id": "tag-automation"
+    },
+    {
+      "name": "gmail",
+      "id": "tag-gmail"
+    },
+    {
+      "name": "invoice",
+      "id": "tag-invoice"
+    }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-02-15T10:00:00.000Z",
+  "versionId": "1.0.0"
+}
